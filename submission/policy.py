@@ -22,9 +22,9 @@ CONFIG = {
     "fallback_model": "fallback-small",  # model used when primary is unavailable
     "max_attempts": 2,               # total tries per model (1 = no retry)
     "request_timeout_s": 10.0,       # per provider call
-    "max_inflight": 1000,            # gateway concurrency cap (C)
-    "tenant_rate_per_s": 1000.0,     # token-bucket refill per tenant, requests/s (C)
-    "tenant_burst": 1000,            # token-bucket capacity per tenant (C)
+    "max_inflight": 12,              # gateway concurrency cap (C)
+    "tenant_rate_per_s": 8.0,        # token-bucket refill per tenant, requests/s (C)
+    "tenant_burst": 10,              # token-bucket capacity per tenant (C)
     "breaker_failure_threshold": 5,  # consecutive failures that open the breaker (B)
     "breaker_reset_s": 2.0,          # how long the breaker stays open (B)
 }
@@ -100,29 +100,33 @@ class CircuitBreaker:
 # C1 · Per-tenant token bucket
 # --------------------------------------------------------------------------
 class TokenBucket:
-    """Requests-per-second limit for one tenant. The starter allows everything.
-    TODO: refill `rate_per_s` tokens per second up to `burst`; take one per
-    request; must be thread-safe (the gateway is multi-threaded)."""
+    """Allow one request per token and refill up to the burst capacity."""
 
     def __init__(self, rate_per_s: float, burst: int):
         self.rate_per_s = rate_per_s
         self.burst = burst
-        self.lock = threading.Lock()
+        self._tokens = float(burst)
+        self._updated_at = now()
+        self._lock = threading.Lock()
 
     def allow(self) -> bool:
-        return True
+        with self._lock:
+            current_time = now()
+            elapsed = current_time - self._updated_at
+            self._tokens = min(self.burst, self._tokens + elapsed * self.rate_per_s)
+            self._updated_at = current_time
+            if self._tokens < 1.0:
+                return False
+            self._tokens -= 1.0
+            return True
 
 
 # --------------------------------------------------------------------------
 # C2 · Admission control / load shedding
 # --------------------------------------------------------------------------
 def should_shed(inflight: int, recent_p95_ttft_ms: float | None) -> bool:
-    """Called before a request is admitted. Return True to answer 503 now
-    (fast failure) instead of queueing a request that will miss the SLO anyway.
-    `inflight` = requests currently inside the gateway; `recent_p95_ttft_ms` =
-    p95 TTFT of the last ~50 completed requests (None until enough data).
-    TODO: shed on CONFIG["max_inflight"] and/or on latency."""
-    return False
+    """Reject new work when the gateway already has enough outstanding requests."""
+    return inflight >= CONFIG["max_inflight"]
 
 
 def now() -> float:

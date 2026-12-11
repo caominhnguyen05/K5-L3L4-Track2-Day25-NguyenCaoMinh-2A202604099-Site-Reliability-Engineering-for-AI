@@ -53,19 +53,38 @@ Policy cuối bỏ retry cùng model cho `429` để ưu tiên `good_rate` và T
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
-**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`: _(điền)_
+**C1.** Trong `results/baseline.requests.jsonl`, 137 request dùng `main-large` có tổng thời gian xử lý trung bình 410,7 ms. Dùng thời gian này để xấp xỉ thời gian giữ một trong 6 slot cho công suất khoảng 14,61 req/s. Đặt mỗi tenant ở **8 req/s**, gần nửa công suất và đủ cho mức tải baseline. Khi một tenant dùng hết quota còn tenant kia gửi khoảng 5 req/s, tổng khoảng 13 req/s. `burst = 10` cho phép dùng ngay 10 token nếu bucket đầy, tương đương 1,25 giây tiền nạp ở tốc độ 8 req/s. Khi nhiều tenant cùng dùng burst hoặc quota, `max_inflight = 12` giới hạn số request gateway đang xử lý, xấp xỉ hai lượt của 6 slot.
 
-**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau: _(điền)_
+**C2.** Chạy `fairness` với `shop` ở mức 5 req/s và `noisy` ở mức 30 req/s. Các số lấy từ `results/before/fairness.json` và `results/fairness.json`.
 
-**C3.** Token bucket khi có nhiều replica và bản production: _(điền)_
+| Tenant | Thành công trước → sau | `good_rate` trước → sau | p95 TTFT trước → sau |
+|---|---:|---:|---:|
+| `shop` | 91,67% → 97,22% | 11,11% → **97,22%** | 9.953 → 359 ms |
+| `noisy` | 86,89% → 28,20% | 5,57% → **28,20%** | 9.937 → 406 ms |
+
+Số request đúng hạn tăng từ 4 lên 35 cho `shop` và từ 17 lên 86 cho `noisy`. Log `results/fairness.requests.jsonl` ghi 216 request `noisy` nhận `429` từ bucket. Khi nhiều request cùng đến và số request đang xử lý đã chạm ngưỡng, gateway trả `503` ngay (3 request `noisy`, 1 request `shop`). Request bị từ chối vẫn tính vào mẫu số của `good_rate`. Trả lỗi sớm chặn việc thêm công việc vào hàng đợi chung, giữ thời gian đáp ứng cho các request đã được nhận.
+
+**C3.** Ba replica có bucket riêng thì cùng một tenant có thể được tổng cộng 24 req/s và burst 30 nếu gửi qua cả ba. Bản production cần một bucket dùng chung theo tenant, ví dụ Redis với Lua để đọc, nạp và trừ token trong một thao tác nguyên tử. Với LLM, quyết định cấp phát cần tính số token đầu vào và dự trữ ngân sách đầu ra, rồi đối soát với lượng token thực sinh. Như vậy request có prompt dài hoặc yêu cầu output dài tiêu tốn quota tương ứng.
 
 ## Phần D: Capacity, đầu gối, Little's law
 
-**D1.** Đầu gối trước và sau, goodput theo offered: _(điền)_
+**D1.** Tải Poisson open-loop đến theo lịch riêng, kể cả khi gateway và provider đang xử lý chậm. Bảng lấy từ `results/before/ramp.csv` và `results/ramp.csv`.
 
-**D2.** Kiểm Little's law: _(điền)_
+| Tải danh nghĩa (req/s) | Goodput starter (req/s) | Goodput sau CP4 (req/s) | p95 TTFT starter → sau CP4 (ms) |
+|---:|---:|---:|---:|
+| 4 | 3,50 | 3,50 | 157 → 157 |
+| 8 | 6,33 | 6,33 | 219 → 219 |
+| 12 | 11,83 | 11,83 | 406 → 406 |
+| 16 | 14,67 | 16,00 | 922 → 515 |
+| 20 | 6,50 | 16,33 | 1.719 → 500 |
+| 24 | 6,00 | 16,00 | 3.438 → 531 |
+| 28 | 3,00 | 16,33 | 5.406 → 546 |
 
-**D3.** Số replica cho 60 req/s và giả định: _(điền)_
+Cả hai bản có bậc đầu tiên dưới SLO tại **16 req/s** theo `first_step_below_slo_rps` trong hai tệp `ramp_meta.json`. Harness đánh dấu bậc đầu tiên có `good_rate < 99%`. Tại 16 req/s, starter vẫn trả HTTP 200 cho mọi request nhưng p95 TTFT đã lên 922 ms. Policy sau CP4 giữ p95 TTFT ở 515 ms, còn 9/105 request bị từ chối nên `good_rate` là 91,43%. Bậc cao nhất đạt mục tiêu ở cả hai bản là 12 req/s. Policy cải thiện cách hệ thống xử lý quá tải: tại 28 req/s, goodput là **16,33 req/s**, bằng **100%** mức đỉnh đo được, vượt yêu cầu 80%.
+
+**D2.** Theo định luật Little, `L = λ × W`. Khi 6 slot đều bận, `λ ≈ 6 / W`. Lấy trung bình trường `total_ms` của 137 request HTTP 200 dùng `main-large` trong `results/baseline.requests.jsonl` cho `W ≈ 0,4107 s`, suy ra **14,61 req/s**. Đây là xấp xỉ thời gian giữ slot vì log đo cả thời gian gateway và chờ slot. Đỉnh starter là 14,67 req/s, còn đỉnh sau CP4 là 16,33 req/s, cao hơn xấp xỉ 11,8%. Harness đếm cả các request đến trong mỗi bậc 6 giây và hoàn tất sau khi ngừng gửi rồi chia cho 6 giây. Kết quả phản ánh phép đo ngắn và dao động Poisson. Để tính số replica đạt SLO, dùng bậc cao nhất đã đo đạt mục tiêu.
+
+**D3.** Bậc 12 req/s sau CP4 đạt `good_rate = 100%` với p95 TTFT 406 ms (`results/ramp.csv`). Tính theo tải danh nghĩa, cần ít nhất **5 replica provider và 5 replica gateway** khi triển khai theo cặp, vì `ceil(60 / 12) = 5`. Để vận hành dưới mức đã kiểm chứng khi lưu lượng dao động, chọn **6 cặp** để mỗi cặp nhận khoảng 10 req/s. Ước tính giả định chia tải đều, mỗi provider có 6 slot độc lập, prompt và số token đầu ra tương tự bài đo, tổng quota đủ cho toàn cụm, và hạ tầng không có nút thắt chung. Lab đo công suất của cả cặp gateway–provider, nên số gateway ở đây dựa trên triển khai theo cặp.
 
 ## Phần E: Cảnh báo, runbook, postmortem
 
@@ -80,3 +99,5 @@ Policy cuối bỏ retry cùng model cho `429` để ưu tiên `good_rate` và T
 CP1 dùng Codex để giải thích SLI/SLO, đối chiếu số liệu và hỗ trợ soạn phần A. Codex tính lại p95 từ log JSONL do người làm lab chạy, so với JSON tổng hợp và đối chiếu mã request với span. Đoạn Python ở mục A2 có thể chạy lại để kiểm chứng độc lập.
 
 CP2 dùng Codex để triển khai policy, chạy lại ba kịch bản sau mỗi thay đổi và soạn phần B. Số đo được đối chiếu với các tệp `chaos.json` trong bảng. Codex cũng kiểm tra giới hạn jitter, thời gian chờ tối thiểu theo `retry-after` và việc breaker chỉ cho một request thăm dò khi có nhiều luồng yêu cầu đồng thời.
+
+CP3–CP4 dùng Codex để triển khai token bucket, load shedding, chạy lại fairness và ramp, và soạn các mục C–D. Các tỷ lệ được đối chiếu từ JSON, CSV và log JSONL. Kiểm tra riêng xác nhận bucket nạp token lẻ, tôn trọng burst khi nhiều luồng gọi đồng thời và gateway từ chối khi chạm ngưỡng in-flight. Lượt thử lại CP2 với policy sau CP4 trong `results/cp34/chaos/chaos.json` vẫn đạt các ngưỡng `errors` và `outage`.
