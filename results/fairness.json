@@ -5,72 +5,72 @@
   },
   "shop": {
     "requests": 36,
-    "success_rate": 0.9722,
-    "good_rate": 0.9722,
+    "success_rate": 0.9167,
+    "good_rate": 0.9167,
     "ttft_ms": {
       "p50": 140.0,
-      "p95": 359.0,
-      "p99": 375.0
+      "p95": 219.0,
+      "p99": 391.0
     },
     "tpot_ms": {
       "p50": 9.06,
       "p95": 9.58
     },
     "status_codes": {
-      "200": 35,
-      "503": 1
+      "200": 33,
+      "503": 3
     },
     "fallback_share": 0.0,
-    "mean_attempts": 0.972
+    "mean_attempts": 0.917
   },
   "noisy": {
     "requests": 305,
-    "success_rate": 0.282,
-    "good_rate": 0.282,
+    "success_rate": 0.318,
+    "good_rate": 0.318,
     "ttft_ms": {
-      "p50": 140.0,
-      "p95": 406.0,
+      "p50": 141.0,
+      "p95": 485.0,
       "p99": 531.0
     },
     "tpot_ms": {
-      "p50": 8.58,
-      "p95": 9.1
+      "p50": 9.06,
+      "p95": 9.58
     },
     "status_codes": {
-      "200": 86,
-      "503": 3,
-      "429": 216
+      "200": 97,
+      "503": 8,
+      "429": 200
     },
     "fallback_share": 0.0,
-    "mean_attempts": 0.282
+    "mean_attempts": 0.318
   },
   "all": {
     "requests": 341,
-    "success_rate": 0.3548,
-    "good_rate": 0.3548,
+    "success_rate": 0.3812,
+    "good_rate": 0.3812,
     "ttft_ms": {
-      "p50": 140.0,
-      "p95": 375.0,
-      "p99": 485.0
+      "p50": 141.0,
+      "p95": 469.0,
+      "p99": 531.0
     },
     "tpot_ms": {
       "p50": 9.06,
-      "p95": 9.1
+      "p95": 9.58
     },
     "status_codes": {
-      "200": 121,
-      "503": 4,
-      "429": 216
+      "200": 130,
+      "503": 11,
+      "429": 200
     },
     "fallback_share": 0.0,
-    "mean_attempts": 0.355
+    "mean_attempts": 0.381
   },
   "meta": {
     "scenario": "fairness",
     "seed": 25,
-    "policy_sha256": "1068d036e52ee3296ab3b531aa6b6c488a8714fb8219956e37d4a4cecf83e478",
+    "policy_sha256": "89f4cf6cdeea3609ad4a958108928b379392b29f027b83b93c2192a14de58def",
     "python": "3.12.5",
     "machine": "AMD64",
-    "finished_at": "2026-12-11T17:54:14+0700"
+    "finished_at": "2026-12-11T18:03:27+0700"
   }
 }
