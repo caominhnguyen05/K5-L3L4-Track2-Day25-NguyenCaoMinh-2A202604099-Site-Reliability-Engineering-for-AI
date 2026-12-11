@@ -19,8 +19,8 @@ import time
 # --------------------------------------------------------------------------
 CONFIG = {
     "primary_model": "main-large",
-    "fallback_model": None,          # e.g. "fallback-small"; None = no fallback
-    "max_attempts": 1,               # total tries per model (1 = no retry)
+    "fallback_model": "fallback-small",  # model used when primary is unavailable
+    "max_attempts": 2,               # total tries per model (1 = no retry)
     "request_timeout_s": 10.0,       # per provider call
     "max_inflight": 1000,            # gateway concurrency cap (C)
     "tenant_rate_per_s": 1000.0,     # token-bucket refill per tenant, requests/s (C)
@@ -37,35 +37,63 @@ def backoff_delay(attempt: int, retry_after_s: float | None, rng: random.Random)
     """Seconds to wait before retry number `attempt` (1 = first retry).
 
     `retry_after_s` is the provider's `retry-after` header when it sent a 429,
-    else None. TODO: exponential backoff with full jitter, honour retry-after,
-    and cap the delay so a retry never blows the TTFT SLO on its own.
+    else None. Cap the exponential jitter and treat the server's delay as
+    a lower bound when the caller elects to retry.
     """
-    return 0.0
+    window_s = min(0.2, 0.05 * 2 ** min(attempt - 1, 2))
+    return max(0.0, retry_after_s or 0.0) + rng.uniform(0.0, window_s)
 
 
 def is_retryable(status: int) -> bool:
-    """Which provider statuses are worth retrying? TODO: decide and justify."""
-    return False
+    """Retry transient provider and transport failures."""
+    return status in (500, 502, 503, 504)
 
 
 # --------------------------------------------------------------------------
 # B2 · Circuit breaker (one instance per model)
 # --------------------------------------------------------------------------
 class CircuitBreaker:
-    """TODO: closed -> open after N consecutive failures -> half-open after
-    `reset_s` (let one probe through) -> closed on success / open on failure.
-    The starter never opens, so every request keeps hammering a dead model."""
+    """Open on consecutive failures and admit one probe after cooldown."""
 
     def __init__(self, failure_threshold: int, reset_s: float):
         self.failure_threshold = failure_threshold
         self.reset_s = reset_s
         self.state = "closed"
+        self._failures = 0
+        self._opened_at = 0.0
+        self._generation = 0
+        self._admission = threading.local()
+        self._lock = threading.Lock()
 
     def allow(self) -> bool:
-        return True
+        with self._lock:
+            self._admission.generation = None
+            if self.state == "half-open":
+                return False
+            if self.state == "open":
+                if now() - self._opened_at < self.reset_s:
+                    return False
+                self.state = "half-open"
+            self._admission.generation = self._generation
+            return True
 
     def record(self, success: bool) -> None:
-        pass
+        with self._lock:
+            # Ignore calls admitted before an earlier transition opened the circuit.
+            if getattr(self._admission, "generation", None) != self._generation:
+                return
+            if success:
+                self._failures = 0
+                if self.state == "half-open":
+                    self.state = "closed"
+                    self._generation += 1
+                return
+
+            self._failures += 1
+            if self.state == "half-open" or self._failures >= self.failure_threshold:
+                self.state = "open"
+                self._opened_at = now()
+                self._generation += 1
 
 
 # --------------------------------------------------------------------------
